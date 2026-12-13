@@ -83,12 +83,47 @@ namespace
         return o;
     }
 
+    // --- Window and scene layout ---------------------------------------------
+    constexpr int kWindowWidth = 1280;
+    constexpr int kWindowHeight = 720;
+    constexpr float kCaptureFps = 60.0f; // capture mode runs a fixed 60 Hz clock
+
+    constexpr Vec3 kClearColor{0.10f, 0.12f, 0.16f};
+    constexpr Vec3 kLightDirection{0.4f, 1.0f, 0.6f};
+
+    constexpr float kGroundSize = 20.0f;
+    constexpr Vec3 kGroundColor{0.55f, 0.55f, 0.58f};
+
+    constexpr Vec3 kCameraStart{3.5f, 3.0f, 6.0f};
+    constexpr Vec3 kCameraTarget{0.0f, 0.8f, 0.0f};
+
+    constexpr Vec3 kCenter{0.0f, 1.0f, 0.0f}; // spinning cube and pillar share this point
+    constexpr float kSpinCubeSize = 1.5f;
+    constexpr float kSpinSpeedY = 0.8f; // radians per second
+    constexpr float kSpinSpeedX = 0.5f;
+    constexpr Vec3 kPillarScale{0.35f, 3.0f, 0.35f};
+
+    constexpr int kRowCubeCount = 5;
+    constexpr Vec3 kRowStart{-3.0f, 0.5f, -2.0f};
+    constexpr float kRowSpacing = 2.5f; // along -Z, away from the camera
+
+    // --- Small helpers ----------------------------------------------------------
+
+    // Turns the depth test on or off.
     void SetDepthTest(bool on)
     {
         if (on)
             glEnable(GL_DEPTH_TEST);
         else
             glDisable(GL_DEPTH_TEST);
+    }
+
+    // Prints the OpenGL version, GLSL version and GPU name of the current context.
+    void PrintContextInfo()
+    {
+        std::printf("OpenGL %s | GLSL %s | %s\n", reinterpret_cast<const char*>(glGetString(GL_VERSION)),
+                    reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION)),
+                    reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
     }
 
     // Turns a held key into a single "pressed this frame" event.
@@ -103,53 +138,15 @@ namespace
         }
     };
 
-    int Run(const Options& options)
+    // Debug keys: 1 toggles the depth test, 2 toggles wireframe.
+    class DebugToggles
     {
-        const bool capturing = !options.capturePath.empty();
+      public:
+        explicit DebugToggles(bool depthTestOn) : depthTest(depthTestOn) { SetDepthTest(depthTest); }
 
-        Window window;
-        if (!window.Create(1280, 720, "engine3d - phase 1", !options.hidden))
+        // Reads the keys for this frame and applies any toggle.
+        void Update(const Window& window)
         {
-            std::fprintf(stderr, "Failed to create the window / OpenGL 4.1 context.\n");
-            return EXIT_FAILURE;
-        }
-        std::printf("OpenGL %s | GLSL %s | %s\n", reinterpret_cast<const char*>(glGetString(GL_VERSION)),
-                    reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION)),
-                    reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
-
-        Shader shader;
-        if (!shader.LoadFromFiles(ENGINE_ASSET_DIR "/shaders/basic.vert",
-                                  ENGINE_ASSET_DIR "/shaders/basic.frag"))
-        {
-            return EXIT_FAILURE;
-        }
-
-        Mesh cube = Mesh::CreateCube();
-        Mesh ground = Mesh::CreatePlane(20.0f, {0.55f, 0.55f, 0.58f});
-
-        Camera camera;
-        camera.position = {3.5f, 3.0f, 6.0f};
-        camera.LookAt({0.0f, 0.8f, 0.0f});
-
-        bool depthTest = options.depthTest;
-        bool wireframe = false;
-        SetDepthTest(depthTest);
-        glEnable(GL_CULL_FACE); // also checks the winding: a wrongly wound face would vanish
-        glCullFace(GL_BACK);
-
-        KeyEdge depthKey;
-        KeyEdge wireKey;
-        int frame = 0;
-
-        while (!window.ShouldClose())
-        {
-            window.BeginFrame();
-            // Capture mode uses a fixed 60 Hz clock so the saved image is reproducible.
-            const float dt = capturing ? (1.0f / 60.0f) : window.DeltaTime();
-            const float time =
-                capturing ? static_cast<float>(frame) / 60.0f : static_cast<float>(Window::Time());
-
-            if (window.KeyDown(GLFW_KEY_ESCAPE)) window.RequestClose();
             if (depthKey.Pressed(window.KeyDown(GLFW_KEY_1)))
             {
                 depthTest = !depthTest;
@@ -161,56 +158,150 @@ namespace
                 wireframe = !wireframe;
                 glPolygonMode(GL_FRONT_AND_BACK, wireframe ? GL_LINE : GL_FILL);
             }
-            if (!capturing)
-            {
-                camera.UpdateFromInput(window, dt);
-            }
+        }
 
-            glViewport(0, 0, window.FramebufferWidth(), window.FramebufferHeight());
-            glClearColor(0.10f, 0.12f, 0.16f, 1.0f);
-            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+      private:
+        bool depthTest;
+        bool wireframe = false;
+        KeyEdge depthKey;
+        KeyEdge wireKey;
+    };
 
-            shader.Use();
-            shader.SetMat4("uView", camera.ViewMatrix());
-            shader.SetMat4("uProjection", camera.ProjectionMatrix(window.AspectRatio()));
-            shader.SetVec3("uLightDir", Normalize(Vec3{0.4f, 1.0f, 0.6f}));
+    // Frame step and animation clock for one frame.
+    struct FrameTiming
+    {
+        float dt;
+        float time;
+    };
 
-            // Ground first: with the depth test off, everything drawn later covers it.
-            shader.SetMat4("uModel", Mat4::Identity());
-            ground.Draw();
+    // Capture mode uses a fixed clock so the saved image is the same on every run;
+    // otherwise the real clock drives everything.
+    FrameTiming NextTiming(const Window& window, bool fixedClock, int frame)
+    {
+        if (fixedClock)
+        {
+            return {1.0f / kCaptureFps, static_cast<float>(frame) / kCaptureFps};
+        }
+        return {window.DeltaTime(), static_cast<float>(Window::Time())};
+    }
 
-            // Spinning cube. Same T * R * S order as CS529's Transform.
-            const Mat4 spin = Mat4::Translation({0.0f, 1.0f, 0.0f}) * Mat4::RotationY(time * 0.8f) *
-                              Mat4::RotationX(time * 0.5f) * Mat4::Scale({1.5f, 1.5f, 1.5f});
-            shader.SetMat4("uModel", spin);
-            cube.Draw();
+    // Saves the current back buffer and reports the result.
+    void SaveCapture(const std::string& path, const Window& window, int frame)
+    {
+        const int width = window.FramebufferWidth();
+        const int height = window.FramebufferHeight();
+        const bool ok = SaveFramebufferPPM(path, width, height);
+        std::printf("%s %s (%dx%d, frame %d)\n", ok ? "Saved" : "FAILED to save", path.c_str(), width, height,
+                    frame);
+    }
 
-            // A thin pillar that passes through the spinning cube: the place where the
-            // two meet is only drawn correctly when the depth test is on.
-            shader.SetMat4("uModel",
-                           Mat4::Translation({0.0f, 1.0f, 0.0f}) * Mat4::Scale({0.35f, 3.0f, 0.35f}));
-            cube.Draw();
+    // --- The phase 1 demo scene ---------------------------------------------------
 
-            // Cubes at increasing distance show the perspective shrink.
-            for (int i = 0; i < 5; ++i)
-            {
-                const float z = -2.0f - 2.5f * static_cast<float>(i);
-                shader.SetMat4("uModel", Mat4::Translation({-3.0f, 0.5f, z}));
-                cube.Draw();
-            }
+    // GPU resources the demo scene draws with.
+    struct DemoScene
+    {
+        Shader shader;
+        Mesh cube;
+        Mesh ground;
+    };
+
+    // Loads the shader and builds the meshes. Returns false if the shader fails.
+    bool LoadDemoScene(DemoScene& scene)
+    {
+        if (!scene.shader.LoadFromFiles(ENGINE_ASSET_DIR "/shaders/basic.vert",
+                                        ENGINE_ASSET_DIR "/shaders/basic.frag"))
+        {
+            return false;
+        }
+        scene.cube = Mesh::CreateCube();
+        scene.ground = Mesh::CreatePlane(kGroundSize, kGroundColor);
+        return true;
+    }
+
+    // Draws one frame of the demo scene; time drives the spinning cube.
+    void DrawDemoScene(const DemoScene& scene, const Camera& camera, const Window& window, float time)
+    {
+        glViewport(0, 0, window.FramebufferWidth(), window.FramebufferHeight());
+        glClearColor(kClearColor.x, kClearColor.y, kClearColor.z, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+        const Shader& shader = scene.shader;
+        shader.Use();
+        shader.SetMat4("uView", camera.ViewMatrix());
+        shader.SetMat4("uProjection", camera.ProjectionMatrix(window.AspectRatio()));
+        shader.SetVec3("uLightDir", Normalize(kLightDirection));
+
+        // Ground first: with the depth test off, everything drawn later covers it.
+        shader.SetMat4("uModel", Mat4::Identity());
+        scene.ground.Draw();
+
+        // Spinning cube. Same T * R * S order as CS529's Transform.
+        shader.SetMat4("uModel", Mat4::Translation(kCenter) * Mat4::RotationY(time * kSpinSpeedY) *
+                                     Mat4::RotationX(time * kSpinSpeedX) *
+                                     Mat4::Scale({kSpinCubeSize, kSpinCubeSize, kSpinCubeSize}));
+        scene.cube.Draw();
+
+        // A thin pillar that passes through the spinning cube: the place where the
+        // two meet is only drawn correctly when the depth test is on.
+        shader.SetMat4("uModel", Mat4::Translation(kCenter) * Mat4::Scale(kPillarScale));
+        scene.cube.Draw();
+
+        // Cubes at increasing distance show the perspective shrink.
+        for (int i = 0; i < kRowCubeCount; ++i)
+        {
+            const Vec3 offset{0.0f, 0.0f, -kRowSpacing * static_cast<float>(i)};
+            shader.SetMat4("uModel", Mat4::Translation(kRowStart + offset));
+            scene.cube.Draw();
+        }
+    }
+
+    // --- Main loop ----------------------------------------------------------------
+
+    // Opens the window, then updates and draws until the window closes
+    // (or, with --capture, until the requested frame has been saved).
+    int Run(const Options& options)
+    {
+        const bool capturing = !options.capturePath.empty();
+
+        Window window;
+        if (!window.Create(kWindowWidth, kWindowHeight, "engine3d - phase 1", !options.hidden))
+        {
+            std::fprintf(stderr, "Failed to create the window / OpenGL 4.1 context.\n");
+            return EXIT_FAILURE;
+        }
+        PrintContextInfo();
+
+        DemoScene scene;
+        if (!LoadDemoScene(scene))
+        {
+            return EXIT_FAILURE;
+        }
+
+        Camera camera;
+        camera.position = kCameraStart;
+        camera.LookAt(kCameraTarget);
+
+        DebugToggles toggles(options.depthTest);
+        glEnable(GL_CULL_FACE); // also checks the winding: a wrongly wound face would vanish
+        glCullFace(GL_BACK);
+
+        for (int frame = 0; !window.ShouldClose(); ++frame)
+        {
+            window.BeginFrame();
+            const FrameTiming timing = NextTiming(window, capturing, frame);
+
+            if (window.KeyDown(GLFW_KEY_ESCAPE)) window.RequestClose();
+            toggles.Update(window);
+            if (!capturing) camera.UpdateFromInput(window, timing.dt);
+
+            DrawDemoScene(scene, camera, window, timing.time);
 
             if (capturing && frame == options.captureFrame)
             {
-                const bool ok = SaveFramebufferPPM(options.capturePath, window.FramebufferWidth(),
-                                                   window.FramebufferHeight());
-                std::printf("%s %s (%dx%d, frame %d)\n", ok ? "Saved" : "FAILED to save",
-                            options.capturePath.c_str(), window.FramebufferWidth(),
-                            window.FramebufferHeight(), frame);
+                SaveCapture(options.capturePath, window, frame);
                 window.RequestClose();
             }
-
             window.EndFrame();
-            ++frame;
         }
 
         return EXIT_SUCCESS;
