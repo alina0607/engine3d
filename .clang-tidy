@@ -1,0 +1,50 @@
+# Static analysis for engine3d, run with clang-tidy 23.1.6 (pip package
+# "clang-tidy==23.1.6") on every .cpp with the build's compile_commands.json:
+#   cmake -S . -B build && uvx clang-tidy@23.1.6 -p build src/**/*.cpp
+#
+# Families that find real bugs are on; a few checks that fight this codebase's
+# deliberate style are turned off, each with the reason.
+Checks: >
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  performance-*,
+  portability-*,
+  modernize-*,
+  readability-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-macro-parentheses,
+  -modernize-use-trailing-return-type,
+  -modernize-avoid-c-arrays,
+  -modernize-use-designated-initializers,
+  -readability-magic-numbers,
+  -readability-identifier-length,
+  -readability-braces-around-statements,
+  -readability-uppercase-literal-suffix,
+  -readability-function-cognitive-complexity,
+  -readability-math-missing-parentheses,
+  -readability-implicit-bool-conversion,
+  -modernize-use-nodiscard,
+  -portability-avoid-pragma-once,
+  -readability-use-concise-preprocessor-directives,
+  -readability-trailing-comma
+# Why the exclusions:
+#   easily-swappable-parameters  every math function takes (float, float, ...)
+#   macro-parentheses            the GL X-macros paste parameter lists on purpose
+#   use-trailing-return-type     style preference, not a bug
+#   avoid-c-arrays               float m[16] is the GPU-facing matrix layout
+#   use-designated-initializers  {x, y, z} vectors read better positionally
+#   magic-numbers                shader/geometry constants; tracked by CUPID instead
+#   identifier-length            x, y, z, dt, s, u are the standard math names
+#   braces-around-statements     one-line "if (...) return;" guards are allowed
+#   uppercase-literal-suffix     1.0f is conventional
+#   function-cognitive-complexity  tracked by CUPID's high-cognitive signal
+#   math-missing-parentheses     a * b + c is standard math precedence
+#   implicit-bool-conversion     GLFW/GL return int/GLboolean flags
+#   use-nodiscard                would tag every getter; little bug-finding value here
+#   avoid-pragma-once            every compiler this engine targets supports it
+#   use-concise-preprocessor-directives  #if defined(...) / #elif chains read better uniformly
+#   trailing-comma               hand-aligned matrices don't end in a comma
+HeaderFilterRegex: '.*'
+ExcludeHeaderFilterRegex: '_deps/'
+FormatStyle: file

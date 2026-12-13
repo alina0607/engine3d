@@ -1,0 +1,21 @@
+# Formatting rules for engine3d, checked with clang-format 23.1.5
+# (pip package "clang-format==23.1.5"):
+#   uvx clang-format@23.1.5 -i src/**/*.cpp src/**/*.h
+BasedOnStyle: Microsoft
+IndentWidth: 4
+ColumnLimit: 110
+PointerAlignment: Left
+ReferenceAlignment: Left
+NamespaceIndentation: All
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortLambdasOnASingleLine: All
+AlignConsecutiveAssignments: None
+AlignConsecutiveDeclarations: None
+AlignTrailingComments:
+  Kind: Always
+  OverEmptyLines: 0
+SortIncludes: CaseSensitive
+IncludeBlocks: Preserve
+SpaceBeforeParens: ControlStatements
+Cpp11BracedListStyle: true
